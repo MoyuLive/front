@@ -39,7 +39,6 @@ import {
 import styles from './MoyuPlayer.module.scss'
 import DanmakuOverlay from './DanmakuOverlay'
 import { attachPlaybackSource, type PlaybackHandle } from './playbackAdapters'
-import { fullscreenEventNames, shouldShowPageFullscreenControl } from './fullscreenControls'
 import {
   buildMoyuPlayerSources,
   pickInitialProtocol
@@ -385,7 +384,7 @@ function MoyuPlayer({
     setNativeFullscreenSupported(canUseNativeFullscreen(playerElement, videoElement))
     syncNativeFullscreen()
 
-    const nativeFullscreenEvents = fullscreenEventNames()
+    const nativeFullscreenEvents = ['fullscreenchange', 'webkitfullscreenchange', 'MSFullscreenChange']
     nativeFullscreenEvents.forEach((eventName) => {
       document.addEventListener(eventName, syncNativeFullscreen)
     })
@@ -694,7 +693,7 @@ function MoyuPlayer({
           </Button>
         </Tooltip>
 
-        {shouldShowPageFullscreenControl(isNativeFullscreen) ? (
+        {!isNativeFullscreen ? (
           <Tooltip title={isWebFullscreen ? 'Exit page full screen' : 'Page full screen'}>
             <IconButton
               aria-label={isWebFullscreen ? 'Exit page full screen' : 'Page full screen'}

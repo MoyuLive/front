@@ -206,23 +206,6 @@ export interface LiveRoom {
   viewer_count: number
 }
 
-export interface StreamCodeInfo {
-  id?: number
-  stream_code: string
-  stream_id: string
-  username: string
-  title?: string
-  cover_url?: string
-  enabled?: boolean
-}
-
-export interface RoomTitleInfo {
-  stream_id: string
-  username: string
-  title: string
-  cover_url: string
-}
-
 export interface RoomCoverInfo {
   id?: number
   stream_id: string
@@ -309,37 +292,10 @@ export type RoomServerMessage =
 
 export type DanmakuMessage = Extract<RoomServerMessage, { type: 'danmaku' }>
 
-export async function refreshToken(): Promise<LoginResult> {
-  try {
-    const token = await refreshTokenInternal()
-    return { token }
-  } catch {
-    throw new Error('刷新token失败')
-  }
-}
-
-export async function getStreamCode(): Promise<StreamCodeInfo> {
-  const res = await request<StreamCodeInfo>('/api/live/stream/code')
-  if (res.code !== 0) {
-    throw new Error(res.msg || '获取推流码失败')
-  }
-  return res.data
-}
-
 export async function listMyLiveRooms(): Promise<OwnLiveRoom[]> {
   const res = await request<OwnLiveRoom[]>('/api/live/my/rooms')
   if (res.code !== 0) {
     throw new Error(res.msg || '获取我的直播间失败')
-  }
-  return res.data
-}
-
-export async function resetStreamCode(): Promise<StreamCodeInfo> {
-  const res = await request<StreamCodeInfo>('/api/live/stream/code/reset', {
-    method: 'POST',
-  })
-  if (res.code !== 0) {
-    throw new Error(res.msg || '重置推流码失败')
   }
   return res.data
 }
@@ -350,17 +306,6 @@ export async function resetLiveRoomStreamCode(id: number): Promise<OwnLiveRoom> 
   })
   if (res.code !== 0) {
     throw new Error(res.msg || '重置推流码失败')
-  }
-  return res.data
-}
-
-export async function updateRoomTitle(title: string): Promise<RoomTitleInfo> {
-  const res = await request<RoomTitleInfo>('/api/live/room/title', {
-    method: 'PUT',
-    body: JSON.stringify({ title }),
-  })
-  if (res.code !== 0) {
-    throw new Error(res.msg || '保存直播间标题失败')
   }
   return res.data
 }
@@ -376,20 +321,12 @@ export async function updateLiveRoomTitle(id: number, title: string): Promise<Ow
   return res.data
 }
 
-export async function updateRoomCover(file: Blob): Promise<RoomCoverInfo> {
-  return uploadRoomCover('/api/live/room/cover', file)
-}
-
 export async function updateLiveRoomCover(id: number, file: Blob): Promise<RoomCoverInfo> {
-  return uploadRoomCover(`/api/live/rooms/${id}/cover`, file)
-}
-
-async function uploadRoomCover(path: string, file: Blob): Promise<RoomCoverInfo> {
   const formData = new FormData()
   const filename = file instanceof File ? file.name : 'cover.jpg'
   formData.append('cover', file, filename)
 
-  const res = await request<RoomCoverInfo>(path, {
+  const res = await request<RoomCoverInfo>(`/api/live/rooms/${id}/cover`, {
     method: 'PUT',
     body: formData,
   })

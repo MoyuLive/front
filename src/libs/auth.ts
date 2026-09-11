@@ -41,7 +41,3 @@ export function decodeToken(token = getToken()): JwtClaims | null {
 export function isAdminRole(role?: string): boolean {
   return role === 'admin' || role === 'super_admin'
 }
-
-export function isSuperAdminRole(role?: string): boolean {
-  return role === 'super_admin'
-}

@@ -1,10 +1,8 @@
-/* eslint-disable @typescript-eslint/no-unused-vars */
 /* eslint-disable no-prototype-builtins */
 
 const Extensions = {
   Core: {
-    ServerSentEvents: 'urn:ietf:params:whep:ext:core:server-sent-events',
-    Layer: 'urn:ietf:params:whep:ext:core:layer'
+    ServerSentEvents: 'urn:ietf:params:whep:ext:core:server-sent-events'
   }
 }
 
@@ -43,16 +41,6 @@ async function waitForIceGatheringComplete(pc, signal) {
 }
 
 export class WHEPClient extends EventTarget {
-  constructor() {
-    super()
-    //Ice properties
-    this.iceUsername = null
-    this.icePassword = null
-    //Pending candidadtes
-    this.candidates = []
-    this.endOfcandidates = false
-  }
-
   async view(pc, url, token, signal) {
     //If already publishing
     if (this.pc) throw new Error('Already viewing')
@@ -93,7 +81,6 @@ export class WHEPClient extends EventTarget {
 
     //Get the resource url
     this.resourceURL = new URL(fetched.headers.get('location'), url)
-    // this.resourceURL = new URL(url);
 
     //Get the links
     const links = {}
@@ -150,8 +137,6 @@ export class WHEPClient extends EventTarget {
         links[Extensions.Core.ServerSentEvents][0].url,
         url
       )
-    if (links.hasOwnProperty(Extensions.Core.Layer))
-      this.layerUrl = new URL(links[Extensions.Core.Layer][0].url, url)
 
     //If we have an event url
     if (this.eventsUrl) {
@@ -182,11 +167,8 @@ export class WHEPClient extends EventTarget {
         const sseUrl = new URL(fetched.headers.get('location'), this.eventsUrl)
         //Open it
         this.eventSource = new EventSource(sseUrl)
-        //this.eventSource.onopen = (event) => console.log(event);
-        //this.eventSource.onerror = (event) => console.log(event);
         //Listen for events
         this.eventSource.onmessage = (event) => {
-          //console.dir(event);
           this.dispatchEvent(event)
         }
       }).catch((error) => {
@@ -224,7 +206,7 @@ export class WHEPClient extends EventTarget {
           }
           //Add to config
           config.iceServers.push(iceServer)
-        } catch (e) {
+        } catch {
           //Ignore errors
         }
       }
@@ -238,258 +220,8 @@ export class WHEPClient extends EventTarget {
     //Get the SDP answer
     const answer = await fetched.text()
 
-    // TODO: chrome is returning a wrong value, so don't use it for now
-    //try {
-    //	//Get local ice properties
-    //	const local = this.pc.getTransceivers()[0].sender.transport.iceTransport.getLocalParameters();
-    //	//Get them for transport
-    //	this.iceUsername = local.usernameFragment;
-    //	this.icePassword = local.password;
-    //} catch (e) {
-    //Fallback for browsers not supporting ice transport
-    this.iceUsername = localOffer.sdp.match(/a=ice-ufrag:(.*)\r\n/)[1]
-    this.icePassword = localOffer.sdp.match(/a=ice-pwd:(.*)\r\n/)[1]
-    //}
-
     //And set remote description
     await pc.setRemoteDescription({ type: 'answer', sdp: answer })
-  }
-
-  async restart() {
-    //Clear any pendint timeout
-    this.iceTrickeTimeout = clearTimeout(this.iceTrickeTimeout)
-
-    //Clean candidates and end of candidates flag as new ones will be retrieved
-    this.candidates = []
-    this.endOfcandidates = false
-
-    //Restart ice
-    this.pc.restartIce()
-    //Create a new offer
-    const offer = await this.pc.createOffer({ iceRestart: true })
-    //Update ice
-    this.iceUsername = offer.sdp.match(/a=ice-ufrag:(.*)\r\n/)[1]
-    this.icePassword = offer.sdp.match(/a=ice-pwd:(.*)\r\n/)[1]
-    //Set it
-    await this.pc.setLocalDescription(offer)
-
-    //Set restart flag time
-    this.restartIce = new Date()
-
-    //Clear any pendint timeout
-    this.iceTrickeTimeout = clearTimeout(this.iceTrickeTimeout)
-
-    //patch
-    return this.patch()
-  }
-
-  async patch() {
-    //Clear any pendint timeout
-    this.iceTrickeTimeout = clearTimeout(this.iceTrickeTimeout)
-
-    //Check if there is any pending data
-    if (
-      !(this.candidates.length || this.endOfcandidates || this.restartIce) ||
-      !this.resourceURL
-    )
-      //Do nothing
-      return
-
-    //Get data
-    const candidates = this.candidates
-    const endOfcandidates = this.endOfcandidates
-    const restartIce = this.restartIce
-
-    //Clean pending data before async operation
-    this.candidates = []
-    this.endOfcandidates = false
-
-    //Prepare fragment
-    let fragment =
-      'a=ice-ufrag:' +
-      this.iceUsername +
-      '\r\n' +
-      'a=ice-pwd:' +
-      this.icePassword +
-      '\r\n'
-    //Get peerconnection transceivers
-    const transceivers = this.pc.getTransceivers()
-    //Get medias
-    const medias = {}
-    //If doing something else than a restart
-    if (candidates.length || endOfcandidates)
-      //Create media object for first media always
-      medias[transceivers[0].mid] = {
-        mid: transceivers[0].mid,
-        kind: transceivers[0].receiver.track.kind,
-        candidates: []
-      }
-    //For each candidate
-    for (const candidate of candidates) {
-      //Get mid for candidate
-      const mid = candidate.sdpMid
-      //Get associated transceiver
-      const transceiver = transceivers.find((t) => t.mid === mid)
-      //Get media
-      let media = medias[mid]
-      //If not found yet
-      if (!media)
-        //Create media object
-        media = medias[mid] = {
-          mid,
-          kind: transceiver.receiver.track.kind,
-          candidates: []
-        }
-      //Add candidate
-      media.candidates.push(candidate)
-    }
-    //For each media
-    for (const media of Object.values(medias)) {
-      //Add media to fragment
-      fragment +=
-        'm=' +
-        media.kind +
-        ' 9 UDP/TLS/RTP/SAVPF 0\r\n' +
-        'a=mid:' +
-        media.mid +
-        '\r\n'
-      //Add candidate
-      for (const candidate of media.candidates)
-        fragment += 'a=' + candidate.candidate + '\r\n'
-      if (endOfcandidates) fragment += 'a=end-of-candidates\r\n'
-    }
-
-    //Request headers
-    const headers = {
-      'Content-Type': 'application/trickle-ice-sdpfrag'
-    }
-
-    //If doing an ice restart
-    if (restartIce)
-      //Set if match to any
-      headers['If-Match'] = '*'
-    else if (this.etag)
-      //Set if match to last known etag
-      headers['If-Match'] = this.etag
-
-    //If token is set
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token
-
-    //Do the post request to the WHIP resource
-    const fetched = await fetch(this.resourceURL, {
-      method: 'PATCH',
-      body: fragment,
-      headers
-    })
-    if (!fetched.ok && fetched.status !== 501 && fetched.status !== 405)
-      throw new Error('Request rejected with status ' + fetched.status)
-
-    //If we have got an answer for the ice restart
-    if (restartIce && fetched.status === 200) {
-      //Get etag
-      this.etag = fetched.headers.get('etag')
-
-      //Get the SDP answer
-      const answer = await fetched.text()
-      //Get remote icename and password
-      const iceUsername = answer.match(/a=ice-ufrag:(.*)\r\n/)[1]
-      const icePassword = answer.match(/a=ice-pwd:(.*)\r\n/)[1]
-      const candidates = Array.from(
-        answer.matchAll(/(a=candidate:.*\r\n)/gm)
-      ).map((res) => res[1])
-
-      //Get current remote rescription
-      const remoteDescription = this.pc.remoteDescription
-
-      //Change username and password
-      remoteDescription.sdp = remoteDescription.sdp.replaceAll(
-        /(a=ice-ufrag:)(.*)\r\n/gm,
-        '$1' + iceUsername + '\r\n'
-      )
-      remoteDescription.sdp = remoteDescription.sdp.replaceAll(
-        /(a=ice-pwd:)(.*)\r\n/gm,
-        '$1' + icePassword + '\r\n'
-      )
-
-      //Remove all candidates
-      remoteDescription.sdp = remoteDescription.sdp.replaceAll(
-        /(a=candidate:.*\r\n)/gm,
-        ''
-      )
-
-      //Add candidates
-      remoteDescription.sdp = remoteDescription.sdp.replaceAll(
-        /(m=.*\r\n)/gm,
-        '$1' + candidates.join()
-      )
-
-      //Set it
-      await this.pc.setRemoteDescription(remoteDescription)
-
-      //If we are still the last ice restart
-      if (this.restartIce === restartIce) {
-        //Clean the flag
-        this.restartIce = null
-        //Check if there is any pending data
-        if (this.candidates.length || this.endOfcandidates)
-          //Tricke again
-          this.patch()
-      }
-    }
-  }
-
-  async mute(muted) {
-    //Request headers
-    const headers = {
-      'Content-Type': 'application/json'
-    }
-
-    //If token is set
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token
-
-    //Do the post request to the whep resource
-    const fetched = await fetch(this.resourceURL, {
-      method: 'POST',
-      body: JSON.stringify(muted),
-      headers
-    })
-  }
-
-  async selectLayer(layer) {
-    if (!this.layerUrl)
-      throw new Error('whep resource does not support layer selection')
-
-    //Request headers
-    const headers = {
-      'Content-Type': 'application/json'
-    }
-
-    //If token is set
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token
-
-    //Do the post request to the whep resource
-    const fetched = await fetch(this.layerUrl, {
-      method: 'POST',
-      body: JSON.stringify(layer),
-      headers
-    })
-  }
-
-  async unselectLayer() {
-    if (!this.layerUrl)
-      throw new Error('whep resource does not support layer selection')
-
-    //Request headers
-    const headers = {}
-
-    //If token is set
-    if (this.token) headers['Authorization'] = 'Bearer ' + this.token
-
-    //Do the post request to the whep resource
-    const fetched = await fetch(this.layerUrl, {
-      method: 'DELETE',
-      headers
-    })
   }
 
   async stop() {
@@ -497,9 +229,6 @@ export class WHEPClient extends EventTarget {
       // Already stopped
       return
     }
-
-    //Cancel any pending timeout
-    this.iceTrickeTimeout = clearTimeout(this.iceTrickeTimeout)
 
     //Close the server sent event channel
     if (this.eventSource) {

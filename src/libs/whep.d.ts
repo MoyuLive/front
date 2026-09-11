@@ -6,10 +6,5 @@ export declare class WHEPClient extends EventTarget {
     token?: string,
     signal?: AbortSignal
   ): Promise<void>
-  restart(): void
-  patch(): Promise<void>
-  mute(muted): Promise<void>
   stop(): Promise<void>
-  selectLayer(): Promise<void>
-  unselectLayer(): Promise<void>
 }

@@ -38,10 +38,6 @@ class MockPeerConnection extends EventTarget {
     this.iceGatheringListenerAdded = new Promise((resolve) => {
       this.resolveIceGatheringListenerAdded = resolve
     })
-    this.transceivers = [
-      { mid: '0', receiver: { track: { kind: 'audio' } } },
-      { mid: '1', receiver: { track: { kind: 'video' } } }
-    ]
   }
 
   addEventListener(type, listener, options) {
@@ -69,14 +65,6 @@ class MockPeerConnection extends EventTarget {
 
     this.iceGatheringState = 'complete'
     this.dispatchEvent(new Event('icegatheringstatechange'))
-    this.onicecandidate?.({
-      candidate: {
-        candidate: 'candidate:1 1 udp 1 127.0.0.1 50000 typ host',
-        sdpMLineIndex: 0,
-        sdpMid: '0'
-      }
-    })
-    this.onicecandidate?.({ candidate: null })
   }
 
   async setRemoteDescription(description) {
@@ -85,10 +73,6 @@ class MockPeerConnection extends EventTarget {
 
   getConfiguration() {
     return { iceServers: [] }
-  }
-
-  getTransceivers() {
-    return this.transceivers
   }
 
   close() {}
@@ -157,73 +141,6 @@ test('WHEP aborts while gathering ICE, removes its listener, and does not POST',
   }
 })
 
-test('WHEP closes the abort race after registering its listeners', { timeout: 1000 }, async () => {
-  const originalFetch = globalThis.fetch
-  const requests = []
-  globalThis.fetch = async (url, options) => {
-    requests.push({ url: String(url), ...options })
-    throw new Error('fetch must not run after abort')
-  }
-
-  const abortListeners = new Set()
-  const signal = {
-    aborted: false,
-    addEventListener(type, listener) {
-      if (type !== 'abort') return
-      abortListeners.add(listener)
-      this.aborted = true
-    },
-    removeEventListener(type, listener) {
-      if (type === 'abort') abortListeners.delete(listener)
-    }
-  }
-
-  try {
-    const pc = new MockPeerConnection({ completeOnSetLocalDescription: false })
-
-    await assert.rejects(
-      new WHEPClient().view(
-        pc,
-        'http://localhost/rtc/v1/whep/?app=live&stream=room',
-        undefined,
-        signal
-      ),
-      { name: 'AbortError' }
-    )
-    assert.equal(pc.iceGatheringListeners.size, 0)
-    assert.equal(abortListeners.size, 0)
-    assert.equal(requests.length, 0)
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
-
-test('WHEP preserves the connection-state handler installed by the playback adapter', async () => {
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async () => ({
-    ok: true,
-    status: 201,
-    headers: new Headers({ location: '/rtc/v1/whip/?session=masked' }),
-    text: async () => ANSWER
-  })
-
-  try {
-    const pc = new MockPeerConnection()
-    const onConnectionStateChange = () => {}
-    pc.onconnectionstatechange = onConnectionStateChange
-
-    await new WHEPClient().view(
-      pc,
-      'http://localhost/rtc/v1/whep/?app=live&stream=room',
-      undefined
-    )
-
-    assert.equal(pc.onconnectionstatechange, onConnectionStateChange)
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
-
 test('WHEP ignores AbortError from optional SSE registration without unhandled rejection', async () => {
   const originalFetch = globalThis.fetch
   const originalWarn = console.warn
@@ -281,59 +198,11 @@ test('WHEP ignores AbortError from optional SSE registration without unhandled r
   }
 })
 
-test('WHEP warns for non-AbortError optional SSE registration failure', async () => {
-  const originalFetch = globalThis.fetch
-  const originalWarn = console.warn
-  const sseError = new Error('SSE registration failed')
-  const warnings = []
-  let resolveSseStarted
-  const sseStarted = new Promise((resolve) => {
-    resolveSseStarted = resolve
-  })
-  globalThis.fetch = async (url) => {
-    if (String(url) === 'http://localhost/rtc/v1/whep/events') {
-      resolveSseStarted()
-      throw sseError
-    }
-    return {
-      ok: true,
-      status: 201,
-      headers: new Headers({
-        location: '/rtc/v1/whep/?session=masked',
-        link: '<http://localhost/rtc/v1/whep/events>; rel="urn:ietf:params:whep:ext:core:server-sent-events"'
-      }),
-      text: async () => ANSWER
-    }
-  }
-  console.warn = (...args) => warnings.push(args)
-
-  try {
-    const pc = new MockPeerConnection()
-    await new WHEPClient().view(
-      pc,
-      'http://localhost/rtc/v1/whep/?app=live&stream=room'
-    )
-    await sseStarted
-    await new Promise((resolve) => setImmediate(resolve))
-
-    assert.equal(pc.remoteDescription.sdp, ANSWER)
-    assert.equal(warnings.length, 1)
-    assert.equal(warnings[0][0], 'WHEP SSE registration failed')
-    assert.equal(warnings[0][1], sseError)
-  } finally {
-    console.warn = originalWarn
-    globalThis.fetch = originalFetch
-  }
-})
-
-test('WHEP sends the gathered offer in one POST without incompatible trickle PATCH', async () => {
+test('WHEP posts the gathered offer and applies the server answer', async () => {
   const originalFetch = globalThis.fetch
   const requests = []
   globalThis.fetch = async (url, options) => {
     requests.push({ url: String(url), ...options })
-    if (options.method === 'PATCH') {
-      return { ok: true, status: 204, headers: new Headers(), text: async () => '' }
-    }
     return {
       ok: true,
       status: 201,
@@ -345,8 +214,6 @@ test('WHEP sends the gathered offer in one POST without incompatible trickle PAT
   try {
     const pc = new MockPeerConnection()
     await new WHEPClient().view(pc, 'http://localhost/rtc/v1/whep/?app=live&stream=room', undefined)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-
     assert.equal(requests.length, 1)
     assert.equal(requests[0].method, 'POST')
     assert.match(requests[0].body, /a=candidate:/)

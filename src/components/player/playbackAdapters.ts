@@ -2,13 +2,6 @@ import { WHEPClient } from '../../libs/whep'
 
 import type { MoyuPlayerSource } from './playerSources'
 
-declare global {
-  interface Window {
-    pc?: RTCPeerConnection
-    whepClient?: WHEPClient
-  }
-}
-
 export interface PlaybackAdapterOptions {
   video: HTMLVideoElement
   source: MoyuPlayerSource
@@ -60,9 +53,6 @@ async function attachWebRtc(
   let attached = false
   let destroyed = false
 
-  window.pc = pc
-  window.whepClient = whep
-
   pc.addTransceiver('audio', { direction: 'recvonly' })
   pc.addTransceiver('video', { direction: 'recvonly' })
 
@@ -97,12 +87,6 @@ async function attachWebRtc(
         // Best-effort cleanup; the connection may already be closed.
       }
       pc.close()
-      if (window.pc === pc) {
-        window.pc = undefined
-      }
-      if (window.whepClient === whep) {
-        window.whepClient = undefined
-      }
     }
   }
 }

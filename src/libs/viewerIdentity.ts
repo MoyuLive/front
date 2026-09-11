@@ -9,21 +9,14 @@ function utf8Length(value: string): number {
   return new TextEncoder().encode(value).length
 }
 
-export function getOrCreateGuestId(
-  storage: Pick<Storage, 'getItem' | 'setItem'> = localStorage,
-  randomUuid: () => string = () => crypto.randomUUID()
-): string {
-  const existingGuestId = storage.getItem(GUEST_ID_STORAGE_KEY)
+export function getOrCreateGuestId(): string {
+  const existingGuestId = localStorage.getItem(GUEST_ID_STORAGE_KEY)
   if (existingGuestId && isCanonicalUuid(existingGuestId)) {
     return existingGuestId
   }
 
-  const guestId = randomUuid()
-  if (!isCanonicalUuid(guestId)) {
-    throw new Error('randomUuid must return a canonical UUID')
-  }
-
-  storage.setItem(GUEST_ID_STORAGE_KEY, guestId)
+  const guestId = crypto.randomUUID()
+  localStorage.setItem(GUEST_ID_STORAGE_KEY, guestId)
   return guestId
 }
 
