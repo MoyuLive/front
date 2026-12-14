@@ -1,63 +1,75 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import { after, beforeEach, test } from 'node:test'
 
 import { createServer } from 'vite'
 
-test('logout 401 neither refreshes the token nor forces a login navigation', { timeout: 5000 }, async () => {
-  const originalFetch = globalThis.fetch
-  const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
-  const originalWindow = globalThis.window
+const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+const originalWindow = globalThis.window
+const location = { href: '/', origin: 'https://live.example' }
+const storage = new Map()
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: (key) => storage.delete(key)
+  }
+})
+globalThis.window = { location }
+
+const vite = await createServer({
+  configFile: false,
+  envFile: false,
+  appType: 'custom',
+  optimizeDeps: { noDiscovery: true },
+  server: { ws: false, middlewareMode: true }
+})
+const { ApiError, getAdminMe, logout } = await vite.ssrLoadModule('/src/libs/api.ts')
+await vite.close()
+
+beforeEach(() => {
+  storage.set('jwt', 'test-session-token')
+  location.href = '/'
+})
+
+after(() => {
+  if (originalLocalStorage) {
+    Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
+  } else {
+    delete globalThis.localStorage
+  }
+  globalThis.window = originalWindow
+})
+
+test('logout 401 neither refreshes the token nor forces a login navigation', async (t) => {
   const requests = []
-  let tokenRemoveCount = 0
-
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key) => key === 'jwt' ? 'test-session-token' : null,
-      setItem() {},
-      removeItem: (key) => {
-        if (key === 'jwt') tokenRemoveCount += 1
-      }
-    }
-  })
-  globalThis.window = { location: { href: '/' } }
-  globalThis.fetch = async (url, options = {}) => {
-    requests.push({ url: String(url), method: options.method ?? 'GET' })
-    return new Response(
-      JSON.stringify({ code: 401, msg: 'not authenticated', data: null }),
-      {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' }
-      }
-    )
-  }
-
-  const vite = await createServer({
-    appType: 'custom',
-    server: { hmr: false, middlewareMode: true }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    requests.push({ url, method: options.method })
+    return new Response(null, { status: 401 })
   })
 
-  try {
-    const { ApiError, logout } = await vite.ssrLoadModule('/src/libs/api.ts')
+  await assert.rejects(logout(), (error) => error instanceof ApiError && error.status === 401)
+  assert.deepEqual(requests, [
+    { url: 'https://live.example/api/account/logout', method: 'POST' }
+  ])
+  assert.equal(storage.get('jwt'), 'test-session-token')
+  assert.equal(location.href, '/')
+})
 
-    await assert.rejects(logout(), (error) => {
-      assert.ok(error instanceof ApiError)
-      assert.equal(error.status, 401)
-      return true
-    })
-    assert.deepEqual(requests, [
-      { url: 'http://localhost:9081/api/account/logout', method: 'POST' }
-    ])
-    assert.equal(tokenRemoveCount, 0)
-    assert.equal(globalThis.window.location.href, '/')
-  } finally {
-    await vite.close()
-    globalThis.fetch = originalFetch
-    if (originalLocalStorage) {
-      Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
-    } else {
-      delete globalThis.localStorage
+test('concurrent protected requests share a refresh after empty 401 responses', async (t) => {
+  let refreshes = 0
+  t.mock.method(globalThis, 'fetch', async (url, { headers }) => {
+    if (url.endsWith('/account/refresh')) {
+      refreshes++
+      return Response.json({ code: 0, data: { token: 'renewed' } })
     }
-    globalThis.window = originalWindow
-  }
+    if (new Headers(headers).get('Authorization') !== 'Bearer renewed') {
+      return new Response(null, { status: 401 })
+    }
+    return Response.json({ code: 0, data: { username: '观众' } })
+  })
+
+  const accounts = await Promise.all([getAdminMe(), getAdminMe()])
+  assert.deepEqual(accounts.map(account => account.username), ['观众', '观众'])
+  assert.equal(refreshes, 1)
 })

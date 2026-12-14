@@ -170,7 +170,7 @@ export default function AdminForwardRules() {
             onChange={(e) => setTargetUrl(e.target.value)}
             placeholder="rtmp://cdn.example.com/{app}/{stream}"
             helperText="RTMP 目标，可使用 {app} 和 {stream}"
-            sx={{ minWidth: 320, flexGrow: 1 }}
+            sx={{ minWidth: 'min(100%, 320px)', flexGrow: 1 }}
           />
           <Button
             variant="contained"

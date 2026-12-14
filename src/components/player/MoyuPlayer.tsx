@@ -23,7 +23,6 @@ import { useAtom } from 'jotai'
 import { getPlaybackProtocols, type DanmakuMessage } from '../../libs/api'
 import {
   DEFAULT_PLAYBACK_PROTOCOLS,
-  DEFAULT_WHEP_BASE,
   normalizePlaybackProtocols,
   type PlaybackProtocol
 } from '../../libs/streamUrls'
@@ -38,13 +37,13 @@ import {
 
 import styles from './MoyuPlayer.module.scss'
 import DanmakuOverlay from './DanmakuOverlay'
-import { attachPlaybackSource, type PlaybackHandle } from './playbackAdapters'
+import { attachPlaybackSource } from './playbackAdapters'
 import {
   buildMoyuPlayerSources,
   pickInitialProtocol
 } from './playerSources'
 
-const whepBaseURL = import.meta.env.VITE_WHEP_BASE || DEFAULT_WHEP_BASE
+const whepBaseURL = import.meta.env.VITE_WHEP_BASE || window.location.origin
 
 interface PlayerCssVariables extends CSSProperties {
   '--player-overlay-outline': string
@@ -179,7 +178,6 @@ function MoyuPlayer({
   const theme = useTheme()
   const playerRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const playbackRef = useRef<PlaybackHandle>()
   const isPlayingRef = useRef(true)
   const isSwitchingSourceRef = useRef(false)
   const volumeRef = useRef(0)
@@ -244,15 +242,17 @@ function MoyuPlayer({
     setVolume(nextVolume)
   }, [setVolume])
 
-  const playVideo = useCallback(async (video: HTMLVideoElement, userInitiated: boolean) => {
+  const playVideo = useCallback(async (video: HTMLVideoElement, userInitiated: boolean, signal?: AbortSignal) => {
     try {
       video.muted = volumeRef.current <= 0
       video.volume = volumeRef.current
       await video.play()
+      if (signal?.aborted) return
       setPlaybackNeedsGesture(false)
       setError(undefined)
       setIsPlaying(true)
     } catch (err) {
+      if (signal?.aborted) return
       video.pause()
       setIsPlaying(false)
       if (userInitiated && !isPlaybackGestureError(err)) {
@@ -306,52 +306,39 @@ function MoyuPlayer({
       return
     }
 
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     isSwitchingSourceRef.current = true
     setPlaybackNeedsGesture(false)
     setIsReady(false)
     setError(undefined)
-    playbackRef.current?.destroy()
-    playbackRef.current = undefined
+
+    const onError = (err: Error) => {
+      if (signal.aborted) return
+      isSwitchingSourceRef.current = false
+      setError(err.message)
+    }
 
     attachPlaybackSource({
       video,
       source: currentSource,
       iceServers: getIceServers(),
+      signal,
       onReady: () => {
-        if (cancelled) return
+        if (signal.aborted) return
         isSwitchingSourceRef.current = false
         setIsReady(true)
         if (isPlayingRef.current) {
-          void playVideo(video, false)
+          void playVideo(video, false, signal)
         }
       },
-      onError: (err) => {
-        if (cancelled) return
-        isSwitchingSourceRef.current = false
-        setError(err.message)
-      }
-    })
-      .then((handle) => {
-        if (cancelled) {
-          void handle.destroy()
-        } else {
-          playbackRef.current = handle
-        }
-      })
-      .catch((err: Error) => {
-        if (!cancelled) {
-          isSwitchingSourceRef.current = false
-          setError(err.message)
-        }
-      })
+      onError
+    }).catch(onError)
 
     return () => {
-      cancelled = true
       isSwitchingSourceRef.current = true
-      const handle = playbackRef.current
-      playbackRef.current = undefined
-      void handle?.destroy()
+      controller.abort()
+      clearVideoElement(video)
     }
   }, [currentSource, roomId, playVideo, ticket])
 
