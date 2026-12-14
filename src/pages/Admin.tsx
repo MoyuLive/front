@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, Outlet } from 'react-router-dom'
+import { Link as RouterLink, useNavigate } from 'react-router-dom'
 import {
   AppBar,
   Alert,
   Box,
   Chip,
   CircularProgress,
+  IconButton,
   Toolbar,
   Typography,
   Button,
@@ -14,8 +15,12 @@ import {
   ListItem,
   ListItemButton,
   ListItemIcon,
-  ListItemText
+  ListItemText,
+  useMediaQuery,
+  useTheme
 } from '@mui/material'
+import MenuIcon from '@mui/icons-material/Menu'
+import HomeIcon from '@mui/icons-material/Home'
 import LiveTvIcon from '@mui/icons-material/LiveTv'
 import VpnKeyIcon from '@mui/icons-material/VpnKey'
 import DnsIcon from '@mui/icons-material/Dns'
@@ -53,6 +58,9 @@ const navItems: NavItem[] = [
 
 export default function Admin() {
   const navigate = useNavigate()
+  const theme = useTheme()
+  const compact = useMediaQuery(theme.breakpoints.down('md'))
+  const [menuOpen, setMenuOpen] = useState(false)
   const [me, setMe] = useState<AdminMe | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -109,18 +117,30 @@ export default function Admin() {
     <Box className={css.adminLayout}>
       <AppBar
         position="fixed"
-        sx={{ zIndex: (theme) => theme.zIndex.drawer + 1 }}
+        sx={{ zIndex: compact ? theme.zIndex.appBar : theme.zIndex.drawer + 1 }}
       >
         <Toolbar>
-          <Typography variant="h6" component="div" sx={{ flexGrow: 1 }}>
-            Yantube 管理后台
+          {compact && (
+            <IconButton
+              aria-label="打开导航菜单"
+              aria-expanded={menuOpen}
+              color="inherit"
+              edge="start"
+              onClick={() => setMenuOpen(true)}
+              sx={{ mr: 1 }}
+            >
+              <MenuIcon />
+            </IconButton>
+          )}
+          <Typography variant="h6" component="div" noWrap sx={{ flexGrow: 1 }}>
+            {compact ? '管理后台' : 'Yantube 管理后台'}
           </Typography>
           {me ? (
             <Chip
               color={me.is_super_admin ? 'secondary' : me.is_admin ? 'primary' : 'default'}
               label={me.is_super_admin ? '超级管理员' : me.is_admin ? '管理员' : '用户'}
               size="small"
-              sx={{ mr: 2, color: 'white' }}
+              sx={{ mr: { xs: 0.5, sm: 2 }, color: 'white' }}
             />
           ) : null}
           <Button color="inherit" onClick={handleLogout} startIcon={<LogoutIcon />}>
@@ -129,7 +149,9 @@ export default function Admin() {
         </Toolbar>
       </AppBar>
       <Drawer
-        variant="permanent"
+        variant={compact ? 'temporary' : 'permanent'}
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
         sx={{
           width: DRAWER_WIDTH,
           flexShrink: 0,
@@ -139,20 +161,29 @@ export default function Admin() {
           }
         }}
       >
-        <Toolbar />
-        <Box sx={{ overflow: 'auto' }}>
+        {!compact && <Toolbar />}
+        <Box component="nav" aria-label="后台导航" sx={{ overflow: 'auto' }}>
           <List>
             {availableNavItems.map((item) => (
               <ListItem key={item.key} disablePadding>
                 <ListItemButton
                   selected={activeNav === item.key}
-                  onClick={() => setActiveNav(item.key)}
+                  onClick={() => {
+                    setActiveNav(item.key)
+                    setMenuOpen(false)
+                  }}
                 >
                   <ListItemIcon>{item.icon}</ListItemIcon>
                   <ListItemText primary={item.label} />
                 </ListItemButton>
               </ListItem>
             ))}
+            <ListItem disablePadding>
+              <ListItemButton component={RouterLink} to="/">
+                <ListItemIcon><HomeIcon /></ListItemIcon>
+                <ListItemText primary="返回首页" />
+              </ListItemButton>
+            </ListItem>
           </List>
         </Box>
       </Drawer>
@@ -167,7 +198,6 @@ export default function Admin() {
           renderContent()
         )}
       </Box>
-      <Outlet />
     </Box>
   )
 }

@@ -1,5 +1,3 @@
-/* eslint-disable no-prototype-builtins */
-
 const Extensions = {
   Core: {
     ServerSentEvents: 'urn:ietf:params:whep:ext:core:server-sent-events'
@@ -75,7 +73,6 @@ export class WHEPClient extends EventTarget {
     if (!fetched.ok)
       throw new Error('Request rejected with status ' + fetched.status)
     if (!fetched.headers.get('location')) {
-      console.log(fetched.headers)
       throw new Error('Response missing location header')
     }
 
@@ -83,7 +80,7 @@ export class WHEPClient extends EventTarget {
     this.resourceURL = new URL(fetched.headers.get('location'), url)
 
     //Get the links
-    const links = {}
+    const links = Object.create(null)
 
     //If the response contained any
     if (fetched.headers.has('link')) {
@@ -131,7 +128,7 @@ export class WHEPClient extends EventTarget {
     }
 
     //Get extensions url
-    if (links.hasOwnProperty(Extensions.Core.ServerSentEvents))
+    if (links[Extensions.Core.ServerSentEvents])
       //Get url
       this.eventsUrl = new URL(
         links[Extensions.Core.ServerSentEvents][0].url,
@@ -181,10 +178,7 @@ export class WHEPClient extends EventTarget {
     const config = pc.getConfiguration()
 
     //If it has ice server info and it is not overriden by the client
-    if (
-      (!config.iceServer || !config.iceServer.length) &&
-      links.hasOwnProperty('ice-server')
-    ) {
+    if (!config.iceServers?.length && links['ice-server']) {
       //ICe server config
       config.iceServers = []
 

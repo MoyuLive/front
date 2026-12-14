@@ -11,15 +11,7 @@ import {
   type RoomServerMessage,
   type ViewerIdentity
 } from '../libs/api'
-import { clearToken, decodeToken } from '../libs/auth'
-import {
-  consumeAccessAttempt,
-  consumeMetadataRefresh,
-  gateFromFreshMetadata,
-  newRecoveryBudget,
-  type RecoveryBudget,
-  type RecoveryTrigger
-} from '../libs/roomAccessState'
+import { clearToken, decodeToken, getToken } from '../libs/auth'
 import { buildRoomWebSocketUrl } from '../libs/streamUrls'
 import { getOrCreateGuestId, unicodeLength } from '../libs/viewerIdentity'
 
@@ -60,7 +52,6 @@ interface CycleOptions {
   reason: CycleReason
   pageGeneration: number
   submittedPassword?: string
-  recoveryTrigger?: RecoveryTrigger
 }
 
 interface RecordValue {
@@ -169,10 +160,7 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
   const messageIdsRef = useRef(new Set<string>())
 
   const runCycleRef = useRef<(options: CycleOptions) => Promise<void>>(async () => undefined)
-  const recoverAccessRef = useRef<(
-    trigger: RecoveryTrigger,
-    pageGeneration: number
-  ) => Promise<void>>(async () => undefined)
+  const recoverAccessRef = useRef<(pageGeneration: number) => Promise<void>>(async () => undefined)
   const applyAccessRef = useRef<(
     result: RoomAccessResult,
     freshMetadata: PublicRoomMetadata,
@@ -365,7 +353,7 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
       setConnection('disconnected')
 
       if (event.code === 1008) {
-        void recoverAccessRef.current('ws_1008', pageGeneration)
+        void recoverAccessRef.current(pageGeneration)
         return
       }
 
@@ -443,12 +431,12 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
 
     const freshMetadata = metadataRef.current
     if (!freshMetadata) {
-      return recoverAccessRef.current('reacquire_failed', pageGeneration)
+      return recoverAccessRef.current(pageGeneration)
     }
 
     const request = requestRoomAccess(roomIdRef.current, {
       guest_id: guestIdRef.current,
-      ...(passwordRef.current === undefined ? {} : { password: passwordRef.current })
+      password: passwordRef.current
     })
       .then((result) => {
         if (
@@ -469,7 +457,7 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
           isCurrentPage(pageGeneration) &&
           transportGenerationRef.current === transportGeneration
         ) {
-          return recoverAccessRef.current('reacquire_failed', pageGeneration)
+          return recoverAccessRef.current(pageGeneration)
         }
       })
       .then(() => undefined)
@@ -483,7 +471,7 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
     return request
   }
 
-  recoverAccessRef.current = (trigger, pageGeneration) => {
+  recoverAccessRef.current = (pageGeneration) => {
     if (!isCurrentPage(pageGeneration)) {
       return Promise.resolve()
     }
@@ -491,15 +479,9 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
       return recoveryInFlightRef.current
     }
 
-    passwordRef.current = undefined
-    stopTransport()
-    updateAccessState({ kind: 'loading' })
-    setConnection('idle')
-
     const recovery = runCycleRef.current({
       reason: 'recovery',
-      pageGeneration,
-      recoveryTrigger: trigger
+      pageGeneration
     }).finally(() => {
       if (recoveryInFlightRef.current === recovery) {
         recoveryInFlightRef.current = null
@@ -513,27 +495,16 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
     if (!isCurrentPage(options.pageGeneration)) return
 
     const cycleId = ++cycleSequenceRef.current
-    let budget: RecoveryBudget = newRecoveryBudget()
 
     if (options.reason !== 'password_submit') {
+      passwordRef.current = undefined
       updateAccessState({ kind: 'loading' })
     }
     stopTransport()
     setConnection('idle')
     setComposerError('')
     updateMetadata(null)
-    if (options.reason !== 'password_submit') {
-      passwordRef.current = undefined
-    }
 
-    const metadataBudget = consumeMetadataRefresh(budget)
-    if (!metadataBudget) {
-      updateAccessState({ kind: 'error', message: '本次恢复已用完直播间信息刷新次数' })
-      return
-    }
-    budget = metadataBudget
-
-    const validAccount = decodeToken()
     let freshMetadata: PublicRoomMetadata
     try {
       freshMetadata = await getPublicRoom(roomIdRef.current)
@@ -542,9 +513,6 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
         isCurrentPage(options.pageGeneration) &&
         cycleSequenceRef.current === cycleId
       ) {
-        if (error instanceof ApiError && error.status === 401) {
-          clearToken()
-        }
         updateAccessState({ kind: 'error', message: metadataErrorMessage(error) })
       }
       return
@@ -560,14 +528,9 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
     updateMetadata(freshMetadata)
     setViewerCount(freshMetadata.viewer_count)
 
-    const decision = gateFromFreshMetadata(freshMetadata, {
-      hasValidAccount: validAccount !== null,
-      submittedPassword: options.submittedPassword,
-      recoveryTrigger: options.recoveryTrigger
-    })
-
-    if (decision.kind === 'login_required') {
-      clearToken()
+    const token = getToken()
+    const account = decodeToken(token)
+    if (freshMetadata.require_login && !account) {
       passwordRef.current = undefined
       updateAccessState({
         kind: 'login_required',
@@ -576,33 +539,27 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
       return
     }
 
-    if (decision.kind === 'password_required') {
+    const password = freshMetadata.has_password ? options.submittedPassword : undefined
+    if (freshMetadata.has_password && password === undefined) {
       passwordRef.current = undefined
       updateAccessState({
         kind: 'password_required',
-        message: options.recoveryTrigger
+        message: options.reason === 'recovery'
           ? '房间密码不正确或访问已失效'
           : '请输入房间密码'
       })
       return
     }
 
-    const accessBudget = consumeAccessAttempt(budget)
-    if (!accessBudget) {
-      updateAccessState({ kind: 'error', message: '本次恢复已用完访问请求次数' })
-      return
-    }
-    budget = accessBudget
-
     try {
       const result = await requestRoomAccess(roomIdRef.current, {
         guest_id: guestIdRef.current,
-        ...(decision.password === undefined ? {} : { password: decision.password })
+        password
       })
       applyAccessRef.current(
         result,
         freshMetadata,
-        decision.password,
+        password,
         options.pageGeneration,
         cycleId
       )
@@ -614,39 +571,21 @@ export function useRoomChannel(roomId: string): UseRoomChannelResult {
         return
       }
 
-      if (
-        error instanceof ApiError &&
-        (error.status === 401 || error.status === 403) &&
-        !options.recoveryTrigger
-      ) {
-        const trigger: RecoveryTrigger = error.status === 401 ? 'access_401' : 'access_403'
-        await recoverAccessRef.current(trigger, options.pageGeneration)
+      if (!(error instanceof ApiError) || (error.status !== 401 && error.status !== 403)) {
+        updateAccessState({ kind: 'error', message: accessErrorMessage(error) })
         return
       }
 
-      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-        passwordRef.current = undefined
-        if (freshMetadata.has_password) {
-          updateAccessState({
-            kind: 'password_required',
-            message: '房间密码不正确或访问已失效'
-          })
-        } else if (freshMetadata.require_login && error.status === 401) {
-          clearToken()
-          updateAccessState({
-            kind: 'login_required',
-            message: '登录状态已失效，请重新登录'
-          })
-        } else if (error.status === 401) {
-          clearToken()
-          updateAccessState({ kind: 'error', message: '登录状态已失效，请重试' })
-        } else {
-          updateAccessState({ kind: 'error', message: '访问策略已变化，请重试' })
-        }
-        return
+      if (error.status === 401 && token && token === getToken()) {
+        clearToken()
       }
-
-      updateAccessState({ kind: 'error', message: accessErrorMessage(error) })
+      if (options.reason !== 'recovery') {
+        await recoverAccessRef.current(options.pageGeneration)
+      } else if (error.status === 401) {
+        updateAccessState({ kind: 'login_required', message: '登录状态已失效，请重新登录' })
+      } else {
+        updateAccessState({ kind: 'error', message: '访问策略已变化，请重试' })
+      }
     }
   }
 

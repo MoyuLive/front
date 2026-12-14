@@ -19,7 +19,8 @@ export function clearToken() {
 function decodeBase64Url(value: string): string {
   const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
   const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=')
-  return atob(padded)
+  const bytes = Uint8Array.from(atob(padded), (char) => char.charCodeAt(0))
+  return new TextDecoder().decode(bytes)
 }
 
 export function decodeToken(token = getToken()): JwtClaims | null {
@@ -27,7 +28,7 @@ export function decodeToken(token = getToken()): JwtClaims | null {
 
   try {
     const payload = JSON.parse(decodeBase64Url(token.split('.')[1])) as JwtClaims
-    if (payload.exp && payload.exp * 1000 < Date.now()) {
+    if (!Number.isFinite(payload.exp) || payload.exp * 1000 <= Date.now()) {
       clearToken()
       return null
     }

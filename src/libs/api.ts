@@ -1,10 +1,8 @@
 import { clearToken, getToken, UserRole } from './auth'
 
-// API base URL — override in production via VITE_API_BASE env var
-export const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:9081'
+export const API_BASE = import.meta.env.VITE_API_BASE?.replace(/\/+$/, '') || window.location.origin
 
-// Token refresh coordination — prevents infinite 401 → refresh → 401 loops
-let refreshPromise: Promise<string> | undefined
+let refresh: { token: string; promise: Promise<string> } | undefined
 
 interface ApiResponse<T> {
   code: number
@@ -12,8 +10,8 @@ interface ApiResponse<T> {
   data: T
 }
 
-interface RequestOptions extends RequestInit {
-  refreshOn401?: boolean
+interface RequestOptions extends Pick<RequestInit, 'method' | 'body'> {
+  auth?: 'required' | 'optional' | 'none'
 }
 
 export class ApiError extends Error {
@@ -27,91 +25,71 @@ export class ApiError extends Error {
   }
 }
 
-async function parseApiResponse<T>(response: Response): Promise<ApiResponse<T>> {
-  try {
-    return await response.json() as ApiResponse<T>
-  } catch {
-    throw new ApiError(response.status, response.status, 'Invalid API response')
-  }
-}
-
-function throwApiError<T>(response: Response, body: ApiResponse<T>): never {
-  throw new ApiError(response.status, body.code, body.msg || 'Request failed')
-}
-
 const REQUEST_TIMEOUT_MS = 30000
 
-/** Every request gets its own abort timer so no fetch can hang forever. */
-async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+async function parseApiResponse<T>(response: Response): Promise<ApiResponse<T>> {
+  let body: ApiResponse<T>
   try {
-    return await fetch(url, { ...init, signal: controller.signal })
-  } finally {
-    clearTimeout(timeoutId)
+    body = await response.json()
+  } catch {
+    const message = response.status === 401 ? '登录状态已失效' : '服务器响应异常'
+    throw new ApiError(response.status, response.status, message)
   }
+  if (!response.ok) {
+    throw new ApiError(response.status, body.code, body.msg || '请求失败')
+  }
+  return body
 }
 
-/** Raw fetch-based refresh — bypasses the request() interceptor to avoid loops */
-async function refreshTokenInternal(): Promise<string> {
-  const token = getToken()
-  const resp = await fetchWithTimeout(`${API_BASE}/api/account/refresh`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+async function refreshToken(token: string): Promise<string> {
+  const response = await fetch(`${API_BASE}/api/account/refresh`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   })
-  const data = await parseApiResponse<LoginResult>(resp)
-  if (!resp.ok) throwApiError(resp, data)
-  if (data.code !== 0) throw new ApiError(resp.status, data.code, data.msg || 'Refresh failed')
-  const newToken = data.data.token
-  localStorage.setItem('jwt', newToken)
-  return newToken
-}
-
-function refreshTokenOnce(): Promise<string> {
-  if (!refreshPromise) {
-    refreshPromise = refreshTokenInternal().finally(() => {
-      refreshPromise = undefined
-    })
-  }
-  return refreshPromise
+  const body = await parseApiResponse<LoginResult>(response)
+  if (body.code !== 0) throw new ApiError(response.status, body.code, body.msg || '刷新登录状态失败')
+  if (getToken() !== token) throw new Error('登录账号已更改')
+  localStorage.setItem('jwt', body.data.token)
+  return body.data.token
 }
 
 async function request<T>(
   path: string,
-  options: RequestOptions = {}
-): Promise<{ code: number; msg: string; data: T }> {
-  const { refreshOn401 = true, ...fetchOptions } = options
-  const url = `${API_BASE}${path}`
-  const token = getToken()
-  const isFormDataBody = fetchOptions.body instanceof FormData
-  const headers: Record<string, string> = {
-    ...(isFormDataBody ? {} : { 'Content-Type': 'application/json' }),
-    ...(fetchOptions.headers as Record<string, string>),
-  }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
+  { auth = 'required', ...options }: RequestOptions = {}
+): Promise<ApiResponse<T>> {
+  const token = auth === 'none' ? null : getToken()
+  const headers = new Headers()
+  if (typeof options.body === 'string') headers.set('Content-Type', 'application/json')
+  if (token) headers.set('Authorization', `Bearer ${token}`)
 
-  const res = await fetchWithTimeout(url, { ...fetchOptions, headers })
-  const body = await parseApiResponse<T>(res)
-
-  if (res.status === 401 && token && refreshOn401) {
+  const send = () => fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  })
+  let response = await send()
+  if (response.status === 401 && auth === 'required' && token && getToken() === token) {
+    if (refresh?.token !== token) {
+      const promise = refreshToken(token).finally(() => {
+        if (refresh?.promise === promise) refresh = undefined
+      })
+      refresh = { token, promise }
+    }
     let newToken: string
     try {
-      newToken = await refreshTokenOnce()
-    } catch {
-      clearToken()
-      window.location.href = '/login'
-      throw new Error('Session expired')
+      newToken = await refresh.promise
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && getToken() === token) {
+        clearToken()
+        const { pathname, search, hash } = window.location
+        window.location.href = `/login?redirect=${encodeURIComponent(pathname + search + hash)}`
+      }
+      throw error
     }
-    headers['Authorization'] = `Bearer ${newToken}`
-    const retryRes = await fetchWithTimeout(url, { ...fetchOptions, headers })
-    const retryBody = await parseApiResponse<T>(retryRes)
-    if (!retryRes.ok) throwApiError(retryRes, retryBody)
-    return retryBody
+    headers.set('Authorization', `Bearer ${newToken}`)
+    response = await send()
   }
-
-  if (!res.ok) throwApiError(res, body)
-  return body
+  return parseApiResponse<T>(response)
 }
 
 export interface LoginParams {
@@ -133,6 +111,7 @@ export interface AdminMe {
 
 export async function login(params: LoginParams): Promise<LoginResult> {
   const res = await request<LoginResult>('/api/account/login', {
+    auth: 'none',
     method: 'POST',
     body: JSON.stringify(params),
   })
@@ -144,6 +123,7 @@ export async function login(params: LoginParams): Promise<LoginResult> {
 
 export async function register(params: LoginParams): Promise<LoginResult> {
   const res = await request<LoginResult>('/api/account/create', {
+    auth: 'none',
     method: 'POST',
     body: JSON.stringify(params),
   })
@@ -156,7 +136,7 @@ export async function register(params: LoginParams): Promise<LoginResult> {
 export async function logout(): Promise<void> {
   const res = await request<null>('/api/account/logout', {
     method: 'POST',
-    refreshOn401: false,
+    auth: 'optional',
   })
   if (res.code !== 0) {
     throw new Error(res.msg || '退出登录失败')
@@ -365,7 +345,7 @@ export async function listStreams(): Promise<StreamInfo[]> {
 }
 
 export async function listLiveRooms(): Promise<LiveRoom[]> {
-  const res = await request<LiveRoom[]>('/api/live/rooms')
+  const res = await request<LiveRoom[]>('/api/live/rooms', { auth: 'none' })
   if (res.code !== 0) {
     throw new Error(res.msg || '获取直播间列表失败')
   }
@@ -374,7 +354,8 @@ export async function listLiveRooms(): Promise<LiveRoom[]> {
 
 export async function getPublicRoom(streamId: string): Promise<PublicRoomMetadata> {
   const res = await request<PublicRoomMetadata>(
-    `/api/live/rooms/${encodeURIComponent(streamId)}`
+    `/api/live/rooms/${encodeURIComponent(streamId)}`,
+    { auth: 'none' }
   )
   if (res.code !== 0) {
     throw new Error(res.msg || '获取直播间信息失败')
@@ -391,7 +372,7 @@ export async function requestRoomAccess(
     {
       method: 'POST',
       body: JSON.stringify(params),
-      refreshOn401: false,
+      auth: 'optional',
     }
   )
   if (res.code !== 0) {
@@ -423,7 +404,7 @@ export async function getServerStatus(): Promise<ServerStatus[]> {
 }
 
 export async function getPlaybackProtocols(): Promise<PlaybackProtocolsInfo> {
-  const res = await request<PlaybackProtocolsInfo>('/api/playback/protocols')
+  const res = await request<PlaybackProtocolsInfo>('/api/playback/protocols', { auth: 'none' })
   if (res.code !== 0) {
     throw new Error(res.msg || '获取播放协议失败')
   }

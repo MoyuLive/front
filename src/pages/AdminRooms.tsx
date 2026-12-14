@@ -405,7 +405,7 @@ export default function AdminRooms({ isSuperAdmin }: AdminRoomsProps) {
                       )}
                     </Box>
                   </TableCell>
-                  <TableCell>{room.title || '-'}</TableCell>
+                  <TableCell sx={{ minWidth: 140, overflowWrap: 'anywhere' }}>{room.title || '-'}</TableCell>
                   <TableCell>{room.username || room.user_id}</TableCell>
                   <TableCell>
                     <Stack direction="row" spacing={0.5} useFlexGap sx={{ flexWrap: 'wrap' }}>

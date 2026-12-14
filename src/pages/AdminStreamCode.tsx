@@ -54,9 +54,6 @@ import {
   buildSrtPublishUrl,
   buildSrtStreamId,
   buildWhipPublishUrl,
-  DEFAULT_RTMP_HOST,
-  DEFAULT_SRT_HOST,
-  DEFAULT_WHIP_BASE,
   normalizePublishProtocols,
   PublishProtocol
 } from '../libs/streamUrls'
@@ -64,10 +61,10 @@ import MoyuPlayer from '../components/player/MoyuPlayer'
 import PrivacyControls from '../components/room/PrivacyControls'
 import { getOrCreateGuestId, unicodeLength } from '../libs/viewerIdentity'
 
-const RTMP_HOST = import.meta.env.VITE_RTMP_HOST || DEFAULT_RTMP_HOST
+const RTMP_HOST = import.meta.env.VITE_RTMP_HOST || `${window.location.hostname}:1935`
 const WHIP_BASE =
-  import.meta.env.VITE_WHIP_BASE || import.meta.env.VITE_STREAMSERVER || DEFAULT_WHIP_BASE
-const SRT_HOST = import.meta.env.VITE_SRT_HOST || DEFAULT_SRT_HOST
+  import.meta.env.VITE_WHIP_BASE || import.meta.env.VITE_STREAMSERVER || window.location.origin
+const SRT_HOST = import.meta.env.VITE_SRT_HOST || `${window.location.hostname}:10080`
 const MAX_ROOM_TITLE_CHARS = 80
 const MAX_COVER_UPLOAD_BYTES = 5 * 1024 * 1024
 
@@ -183,6 +180,8 @@ export default function AdminStreamCode() {
   const selectedRoomIdRef = useRef<number | ''>('')
   const pendingPreviewPasswordRef = useRef<{ roomId: number; password: string } | null>(null)
   const [rooms, setRooms] = useState<OwnLiveRoom[]>([])
+  const [roomsLoading, setRoomsLoading] = useState(true)
+  const [roomsError, setRoomsError] = useState('')
   const [selectedRoomId, setSelectedRoomId] = useState<number | ''>('')
   const [roomTitle, setRoomTitle] = useState('')
   const [previewVideo, setPreviewVideo] = useState<HTMLVideoElement | null>(null)
@@ -218,22 +217,6 @@ export default function AdminStreamCode() {
 
   const updateRoomInList = useCallback((updated: OwnLiveRoom) => {
     setRooms((prev) => prev.map((room) => (room.id === updated.id ? updated : room)))
-  }, [])
-
-  const fetchRooms = useCallback(async () => {
-    try {
-      const data = await listMyLiveRooms()
-      setRooms(data)
-      setSelectedRoomId((current) =>
-        data.some((room) => room.id === current) ? current : data[0]?.id ?? ''
-      )
-    } catch (err) {
-      setSnackbar({
-        open: true,
-        message: err instanceof Error ? err.message : '获取直播间失败',
-        severity: 'error'
-      })
-    }
   }, [])
 
   const fetchPublishProtocols = useCallback(async () => {
@@ -303,9 +286,25 @@ export default function AdminStreamCode() {
   }, [])
 
   useEffect(() => {
-    fetchRooms()
-    fetchPublishProtocols()
-  }, [fetchRooms, fetchPublishProtocols])
+    let cancelled = false
+    listMyLiveRooms()
+      .then((data) => {
+        if (cancelled || data.length === 0) return
+        setRooms(data)
+        setSelectedRoomId(data[0].id)
+        void fetchPublishProtocols()
+      })
+      .catch((err) => {
+        if (!cancelled) setRoomsError(err instanceof Error ? err.message : '获取直播间失败')
+      })
+      .finally(() => {
+        if (!cancelled) setRoomsLoading(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [fetchPublishProtocols])
 
   useEffect(() => {
     setRoomTitle(selectedRoom?.title ?? selectedRoom?.stream_id ?? '')
@@ -343,9 +342,11 @@ export default function AdminStreamCode() {
     pendingPreviewPasswordRef.current = null
   }, [])
 
-  const handleReset = async () => {
-    if (!selectedRoom) return
+  if (roomsLoading) return <CircularProgress aria-label="加载直播间" />
+  if (roomsError) return <Alert severity="error">{roomsError}</Alert>
+  if (!selectedRoom) return <Alert severity="info">当前账号没有直播间</Alert>
 
+  const handleReset = async () => {
     setLoading(true)
     try {
       const data = await resetLiveRoomStreamCode(selectedRoom.id)
@@ -363,8 +364,6 @@ export default function AdminStreamCode() {
   }
 
   const handleSaveTitle = async () => {
-    if (!selectedRoom) return
-
     setSavingTitle(true)
     try {
       const data = await updateLiveRoomTitle(selectedRoom.id, roomTitle)
@@ -382,10 +381,6 @@ export default function AdminStreamCode() {
   }
 
   const handleSavePrivacy = async (input: RoomPrivacyInput) => {
-    if (!selectedRoom) {
-      throw new Error('请选择直播间')
-    }
-
     setSavingPrivacy(true)
     try {
       const result = await updateOwnedRoomPrivacy(selectedRoom.id, input)
@@ -419,7 +414,7 @@ export default function AdminStreamCode() {
 
   const handlePreviewPasswordSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!selectedRoom || previewLoading) return
+    if (previewLoading) return
 
     if (previewPasswordIsInvalid) {
       setPreviewPasswordError('预览密码必须为 6-64 个字符')
@@ -431,11 +426,6 @@ export default function AdminStreamCode() {
   }
 
   const handleSaveCover = async (file: Blob) => {
-    if (!selectedRoom) {
-      setSnackbar({ open: true, message: '请选择直播间', severity: 'error' })
-      return
-    }
-
     if (file.size > MAX_COVER_UPLOAD_BYTES) {
       setSnackbar({ open: true, message: '封面图片不能超过 5MB', severity: 'error' })
       return
@@ -501,16 +491,13 @@ export default function AdminStreamCode() {
     }
   }
 
-  const code = selectedRoom?.stream_code ?? ''
-  const streamId = selectedRoom?.stream_id ?? ''
-  const coverUrl = selectedRoom?.cover_url ?? ''
-  const streamName = streamId || 'STREAM'
+  const { stream_code: code, stream_id: streamId, cover_url: coverUrl } = selectedRoom
   const rtmpServer = buildRtmpServerUrl(RTMP_HOST)
-  const rtmpStreamKey = buildRtmpStreamKey(streamName, code)
-  const rtmpUrl = buildRtmpPublishUrl(RTMP_HOST, streamName, code)
-  const whipUrl = buildWhipPublishUrl(WHIP_BASE, streamName, code)
-  const srtUrl = buildSrtPublishUrl(SRT_HOST, streamName, code)
-  const srtStreamId = buildSrtStreamId(streamName, code)
+  const rtmpStreamKey = buildRtmpStreamKey(streamId, code)
+  const rtmpUrl = buildRtmpPublishUrl(RTMP_HOST, streamId, code)
+  const whipUrl = buildWhipPublishUrl(WHIP_BASE, streamId, code)
+  const srtUrl = buildSrtPublishUrl(SRT_HOST, streamId, code)
+  const srtStreamId = buildSrtStreamId(streamId, code)
   const titleLength = Array.from(roomTitle).length
   const resolvedCoverUrl = resolveApiAssetUrl(coverUrl)
 
@@ -530,7 +517,7 @@ export default function AdminStreamCode() {
                   variant="contained"
                   color="warning"
                   onClick={handleReset}
-                  disabled={loading || !selectedRoom}
+                  disabled={loading}
                   startIcon={loading ? <CircularProgress size={18} color="inherit" /> : <RefreshIcon />}
                 >
                   重置推流码
@@ -554,24 +541,18 @@ export default function AdminStreamCode() {
                 </FormControl>
               ) : null}
 
-              {rooms.length === 0 ? (
-                <Alert severity="warning">当前账号没有直播间</Alert>
-              ) : null}
-
-              {selectedRoom ? (
-                <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-                  <Chip
-                    size="small"
-                    color={selectedRoom.status === 'live' ? 'success' : 'default'}
-                    label={selectedRoom.status === 'live' ? '直播中' : '离线'}
-                  />
-                  <Chip
-                    size="small"
-                    color={selectedRoom.enabled ? 'primary' : 'default'}
-                    label={selectedRoom.enabled ? '已启用' : '已停用'}
-                  />
-                </Stack>
-              ) : null}
+              <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
+                <Chip
+                  size="small"
+                  color={selectedRoom.status === 'live' ? 'success' : 'default'}
+                  label={selectedRoom.status === 'live' ? '直播中' : '离线'}
+                />
+                <Chip
+                  size="small"
+                  color={selectedRoom.enabled ? 'primary' : 'default'}
+                  label={selectedRoom.enabled ? '已启用' : '已停用'}
+                />
+              </Stack>
 
               <CopyField label="推流码" value={code} onCopy={handleCopy} />
               <CopyField label="直播间 ID" value={streamId} onCopy={handleCopy} />
@@ -584,11 +565,11 @@ export default function AdminStreamCode() {
                   helperText={`${titleLength}/${MAX_ROOM_TITLE_CHARS}`}
                   inputProps={{ maxLength: MAX_ROOM_TITLE_CHARS }}
                   onChange={(event) => setRoomTitle(event.target.value)}
-                  placeholder={streamId || '直播间标题'}
+                  placeholder={streamId}
                   sx={{ mb: 1.5 }}
                 />
                 <Button
-                  disabled={savingTitle || !selectedRoom}
+                  disabled={savingTitle}
                   onClick={handleSaveTitle}
                   startIcon={savingTitle ? <CircularProgress size={18} /> : <SaveIcon />}
                   variant="contained"
@@ -600,27 +581,25 @@ export default function AdminStreamCode() {
           </CardContent>
         </Card>
 
-        {selectedRoom ? (
-          <Card sx={{ maxWidth: 820 }}>
-            <CardContent>
-              <Stack spacing={2.5}>
-                <Box>
-                  <Typography variant="h6">直播间隐私</Typography>
-                  <Typography color="text.secondary" variant="body2">
-                    登录要求与房间密码相互独立；播放端仍需申请短期访问凭证。
-                  </Typography>
-                </Box>
-                <PrivacyControls
-                  key={selectedRoom.id}
-                  hasPassword={selectedRoom.has_password}
-                  loading={savingPrivacy}
-                  onSave={handleSavePrivacy}
-                  requireLogin={selectedRoom.require_login}
-                />
-              </Stack>
-            </CardContent>
-          </Card>
-        ) : null}
+        <Card sx={{ maxWidth: 820 }}>
+          <CardContent>
+            <Stack spacing={2.5}>
+              <Box>
+                <Typography variant="h6">直播间隐私</Typography>
+                <Typography color="text.secondary" variant="body2">
+                  登录要求与房间密码相互独立；播放端仍需申请短期访问凭证。
+                </Typography>
+              </Box>
+              <PrivacyControls
+                key={selectedRoom.id}
+                hasPassword={selectedRoom.has_password}
+                loading={savingPrivacy}
+                onSave={handleSavePrivacy}
+                requireLogin={selectedRoom.require_login}
+              />
+            </Stack>
+          </CardContent>
+        </Card>
 
         <Card sx={{ maxWidth: 820 }}>
           <CardContent>
@@ -678,7 +657,7 @@ export default function AdminStreamCode() {
                     onChange={handleCoverFileChange}
                   />
                   <Button
-                    disabled={savingCover || !selectedRoom}
+                    disabled={savingCover}
                     onClick={() => coverInputRef.current?.click()}
                     startIcon={<CloudUploadIcon />}
                     variant="outlined"
@@ -696,76 +675,74 @@ export default function AdminStreamCode() {
                 </Stack>
               </Box>
 
-              {streamId ? (
-                <Stack spacing={2}>
-                  <Typography variant="subtitle2">直播预览</Typography>
+              <Stack spacing={2}>
+                <Typography variant="subtitle2">直播预览</Typography>
 
-                  {selectedRoom?.has_password ? (
-                    <Stack
-                      component="form"
-                      direction={{ xs: 'column', sm: 'row' }}
-                      onSubmit={handlePreviewPasswordSubmit}
-                      spacing={1.5}
-                      sx={{ alignItems: { xs: 'stretch', sm: 'flex-start' }, minWidth: 0 }}
+                {selectedRoom.has_password ? (
+                  <Stack
+                    component="form"
+                    direction={{ xs: 'column', sm: 'row' }}
+                    onSubmit={handlePreviewPasswordSubmit}
+                    spacing={1.5}
+                    sx={{ alignItems: { xs: 'stretch', sm: 'flex-start' }, minWidth: 0 }}
+                  >
+                    <TextField
+                      autoComplete="off"
+                      disabled={previewLoading}
+                      error={Boolean(previewPasswordError) || (
+                        previewPasswordLength > 0 && previewPasswordIsInvalid
+                      )}
+                      fullWidth
+                      helperText={
+                        previewPasswordError || (previewPasswordLength > 0 && previewPasswordIsInvalid
+                          ? '预览密码必须为 6-64 个字符'
+                          : `${previewPasswordLength}/64 个字符，需输入 6-64 个字符`)
+                      }
+                      label="预览密码"
+                      onChange={(event) => {
+                        setPreviewPassword(event.target.value)
+                        setPreviewPasswordError('')
+                        setPreviewAccessError('')
+                      }}
+                      type="password"
+                      value={previewPassword}
+                    />
+                    <Button
+                      disabled={previewLoading || previewPasswordIsInvalid}
+                      sx={{ minHeight: 56, whiteSpace: 'nowrap' }}
+                      type="submit"
+                      variant="contained"
                     >
-                      <TextField
-                        autoComplete="off"
-                        disabled={previewLoading}
-                        error={Boolean(previewPasswordError) || (
-                          previewPasswordLength > 0 && previewPasswordIsInvalid
-                        )}
-                        fullWidth
-                        helperText={
-                          previewPasswordError || (previewPasswordLength > 0 && previewPasswordIsInvalid
-                            ? '预览密码必须为 6-64 个字符'
-                            : `${previewPasswordLength}/64 个字符，需输入 6-64 个字符`)
-                        }
-                        label="预览密码"
-                        onChange={(event) => {
-                          setPreviewPassword(event.target.value)
-                          setPreviewPasswordError('')
-                          setPreviewAccessError('')
-                        }}
-                        type="password"
-                        value={previewPassword}
-                      />
-                      <Button
-                        disabled={previewLoading || previewPasswordIsInvalid}
-                        sx={{ minHeight: 56, whiteSpace: 'nowrap' }}
-                        type="submit"
-                        variant="contained"
-                      >
-                        {previewLoading ? '取票中...' : '获取预览凭证'}
-                      </Button>
-                    </Stack>
-                  ) : null}
+                      {previewLoading ? '取票中...' : '获取预览凭证'}
+                    </Button>
+                  </Stack>
+                ) : null}
 
-                  {previewLoading ? (
-                    <Alert icon={<CircularProgress color="inherit" size={20} />} severity="info">
-                      正在申请直播间预览凭证
-                    </Alert>
-                  ) : null}
-                  {previewAccessError ? (
-                    <Alert severity="error">{previewAccessError}</Alert>
-                  ) : null}
+                {previewLoading ? (
+                  <Alert icon={<CircularProgress color="inherit" size={20} />} severity="info">
+                    正在申请直播间预览凭证
+                  </Alert>
+                ) : null}
+                {previewAccessError ? (
+                  <Alert severity="error">{previewAccessError}</Alert>
+                ) : null}
 
-                  {previewRoomTicket ? (
-                    <Box sx={{ width: '100%' }}>
-                      <MoyuPlayer
-                        roomId={streamId}
-                        ticket={previewRoomTicket}
-                        onVideoElementChange={setPreviewVideo}
-                      />
-                    </Box>
-                  ) : !previewLoading && !previewAccessError ? (
-                    <Alert severity="info">
-                      {selectedRoom?.has_password
-                        ? '请输入独立的预览密码以申请播放凭证。'
-                        : '直播预览将在播放凭证就绪后显示。'}
-                    </Alert>
-                  ) : null}
-                </Stack>
-              ) : null}
+                {previewRoomTicket ? (
+                  <Box sx={{ width: '100%' }}>
+                    <MoyuPlayer
+                      roomId={streamId}
+                      ticket={previewRoomTicket}
+                      onVideoElementChange={setPreviewVideo}
+                    />
+                  </Box>
+                ) : !previewLoading && !previewAccessError ? (
+                  <Alert severity="info">
+                    {selectedRoom.has_password
+                      ? '请输入独立的预览密码以申请播放凭证。'
+                      : '直播预览将在播放凭证就绪后显示。'}
+                  </Alert>
+                ) : null}
+              </Stack>
             </Stack>
           </CardContent>
         </Card>

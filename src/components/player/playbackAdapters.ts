@@ -2,64 +2,41 @@ import { WHEPClient } from '../../libs/whep'
 
 import type { MoyuPlayerSource } from './playerSources'
 
-export interface PlaybackAdapterOptions {
+interface PlaybackAdapterOptions {
   video: HTMLVideoElement
   source: MoyuPlayerSource
   iceServers: RTCIceServer[]
+  signal: AbortSignal
   onReady: () => void
   onError: (error: Error) => void
 }
 
-export interface PlaybackHandle {
-  destroy: () => void | Promise<void>
-}
-
-export async function attachPlaybackSource({
-  video,
-  source,
-  iceServers,
-  onReady,
-  onError
-}: PlaybackAdapterOptions): Promise<PlaybackHandle> {
-  resetVideo(video)
-
-  switch (source.protocol) {
+export async function attachPlaybackSource(options: PlaybackAdapterOptions) {
+  switch (options.source.protocol) {
     case 'webrtc':
-      return attachWebRtc(video, source.url, iceServers, onReady, onError)
+      return attachWebRtc(options)
     case 'hls':
-      return attachHls(video, source.url, onReady, onError)
+      return attachHls(options)
     case 'flv':
-      return attachFlv(video, source.url, onReady, onError)
+      return attachFlv(options)
   }
 }
 
-function resetVideo(video: HTMLVideoElement) {
-  video.pause()
-  video.removeAttribute('src')
-  video.srcObject = null
-  video.load()
-}
-
-async function attachWebRtc(
-  video: HTMLVideoElement,
-  url: string,
-  iceServers: RTCIceServer[],
-  onReady: () => void,
-  onError: (error: Error) => void
-): Promise<PlaybackHandle> {
+function attachWebRtc({ video, source, iceServers, signal, onReady, onError }: PlaybackAdapterOptions) {
   const pc = new RTCPeerConnection({ iceServers })
   const whep = new WHEPClient()
-  const abortController = new AbortController()
-  let attached = false
-  let destroyed = false
+  signal.addEventListener('abort', () => {
+    void whep.stop().catch(() => {
+      // The server may already have closed the session.
+    })
+  }, { once: true })
 
   pc.addTransceiver('audio', { direction: 'recvonly' })
   pc.addTransceiver('video', { direction: 'recvonly' })
 
   pc.ontrack = (event) => {
     const [stream] = event.streams
-    if (!attached && stream) {
-      attached = true
+    if (!signal.aborted && !video.srcObject && stream) {
       video.srcObject = stream
       onReady()
     }
@@ -71,44 +48,19 @@ async function attachWebRtc(
     }
   }
 
-  whep.view(pc, url, undefined, abortController.signal).catch((error: Error) => {
-    if (!destroyed) {
-      onError(error)
-    }
-  })
-
-  return {
-    async destroy() {
-      destroyed = true
-      abortController.abort()
-      try {
-        await whep.stop()
-      } catch {
-        // Best-effort cleanup; the connection may already be closed.
-      }
-      pc.close()
-    }
-  }
+  return whep.view(pc, source.url, undefined, signal)
 }
 
-async function attachHls(
-  video: HTMLVideoElement,
-  url: string,
-  onReady: () => void,
-  onError: (error: Error) => void
-): Promise<PlaybackHandle> {
+async function attachHls({ video, source, signal, onReady, onError }: PlaybackAdapterOptions) {
   if (video.canPlayType('application/vnd.apple.mpegurl')) {
-    video.src = url
+    video.src = source.url
     video.load()
     onReady()
-    return {
-      destroy() {
-        resetVideo(video)
-      }
-    }
+    return
   }
 
   const { default: Hls } = await import('hls.js')
+  signal.throwIfAborted()
   if (!Hls.isSupported()) {
     throw new Error('HLS is not supported by this browser')
   }
@@ -117,37 +69,26 @@ async function attachHls(
     lowLatencyMode: true,
     liveSyncDurationCount: 3
   })
-
-  hls.on(Hls.Events.MANIFEST_PARSED, () => onReady())
+  signal.addEventListener('abort', () => hls.destroy(), { once: true })
+  hls.on(Hls.Events.MANIFEST_PARSED, onReady)
   hls.on(Hls.Events.ERROR, (_, data) => {
     if (data.fatal) {
       onError(new Error(`HLS playback failed: ${data.type}`))
     }
   })
-  hls.loadSource(url)
+  hls.loadSource(source.url)
   hls.attachMedia(video)
-
-  return {
-    destroy() {
-      hls.destroy()
-      resetVideo(video)
-    }
-  }
 }
 
-async function attachFlv(
-  video: HTMLVideoElement,
-  url: string,
-  onReady: () => void,
-  onError: (error: Error) => void
-): Promise<PlaybackHandle> {
+async function attachFlv({ video, source, signal, onReady, onError }: PlaybackAdapterOptions) {
   const { default: flvjs } = await import('flv.js')
+  signal.throwIfAborted()
   if (!flvjs.isSupported()) {
     throw new Error('FLV is not supported by this browser')
   }
 
   const player = flvjs.createPlayer(
-    { type: 'flv', isLive: true, url },
+    { type: 'flv', isLive: true, url: source.url },
     {
       enableStashBuffer: false,
       autoCleanupSourceBuffer: true,
@@ -156,22 +97,11 @@ async function attachFlv(
     }
   )
 
+  signal.addEventListener('abort', () => player.destroy(), { once: true })
   player.on(flvjs.Events.ERROR, (_type: string, detail: string) => {
     onError(new Error(`FLV playback failed: ${detail}`))
   })
   player.attachMediaElement(video)
   player.load()
   onReady()
-
-  return {
-    destroy() {
-      try {
-        player.unload()
-        player.detachMediaElement()
-        player.destroy()
-      } finally {
-        resetVideo(video)
-      }
-    }
-  }
 }
